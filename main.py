@@ -5,6 +5,7 @@ import pandas as pd
 from playwright.async_api import async_playwright
 
 from modules.data_extractor import DataExtracter
+from modules.captcha_solver import CaptchaSolver
 
 # --------------------------------------------------
 # CONFIGURATION
@@ -14,14 +15,15 @@ OUTPUT_CSV = "data/output/promoter_details.csv"
 
 SEARCH_URL = "https://maharera.maharashtra.gov.in/projects-search-result"
 RERA_COLUMN = "RERA No."
-START_ROW = 3
 
-SESSION_FILE = "session.json"
+# 🔁 START FROM THIS EXCEL ROW (1 = header)
+START_ROW = 36
 
+# CAPTCHA SELECTORS
 CAPTCHA_CANVAS = "#captcahCanvas"
-PROMOTER_BOX_SELECTOR = (
-    "div.white-box:has(h5.card-title:has-text('Promoter Details'))"
-)
+CAPTCHA_INPUT = "input[name='captcha']"
+CAPTCHA_SUBMIT = "button.next"
+
 
 # --------------------------------------------------
 # CSV APPEND HELPER
@@ -36,29 +38,37 @@ def append_to_csv(path: str, row: dict):
             writer.writeheader()
         writer.writerow(row)
 
+
 # --------------------------------------------------
 async def main():
     # --------------------------------------------------
-    # LOAD EXCEL
+    # 1️⃣ LOAD EXCEL & APPLY START ROW LOGIC
     # --------------------------------------------------
     df = pd.read_excel(EXCEL_FILE)
 
     if RERA_COLUMN not in df.columns:
-        raise ValueError(f"Missing column '{RERA_COLUMN}'")
+        raise ValueError(f"❌ Missing column '{RERA_COLUMN}' in Excel")
 
+    # Excel row → Pandas index
+    # Row 1 = header
+    # Row 2 = index 0
     start_index = max(START_ROW - 2, 0)
+
     rera_numbers = (
         df.loc[start_index:, RERA_COLUMN]
-        .dropna()
-        .astype(str)
-        .str.strip()
-        .tolist()
+          .dropna()
+          .astype(str)
+          .str.strip()
+          .tolist()
     )
 
-    print(f"✅ Loaded {len(rera_numbers)} RERA numbers")
+    print(
+        f"✅ Loaded {len(rera_numbers)} RERA numbers "
+        f"(starting from Excel row {START_ROW})"
+    )
 
     # --------------------------------------------------
-    # PLAYWRIGHT + SESSION REUSE
+    # 2️⃣ PLAYWRIGHT SETUP
     # --------------------------------------------------
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -66,126 +76,114 @@ async def main():
             slow_mo=300
         )
 
-        if os.path.exists(SESSION_FILE):
-            print("🔁 Reusing existing session")
-            context = await browser.new_context(storage_state=SESSION_FILE)
-        else:
-            print("🆕 Starting fresh session")
-            context = await browser.new_context()
+        context = await browser.new_context()
+        captcha_solver = CaptchaSolver()
 
         # --------------------------------------------------
-        # PROCESS EACH RERA
+        # 3️⃣ PROCESS EACH RERA NUMBER
         # --------------------------------------------------
-        for excel_row, rera_no in enumerate(rera_numbers, start=START_ROW):
-            print(f"\n🔎 Excel Row {excel_row} | RERA No: {rera_no}")
-
-            search_page = await context.new_page()
+        for idx, rera_no in enumerate(rera_numbers, start=START_ROW):
+            print(f"\n🔎 Processing Excel Row {idx} | RERA No: {rera_no}")
+            page = await context.new_page()
 
             try:
-                # ------------------------------------------
+                # ----------------------------------------------
                 # SEARCH PAGE
-                # ------------------------------------------
-                await search_page.goto(
-                    SEARCH_URL,
-                    wait_until="domcontentloaded"
-                )
+                # ----------------------------------------------
+                await page.goto(SEARCH_URL, wait_until="domcontentloaded")
 
-                await search_page.fill(
+                await page.fill(
                     "input[placeholder='Project Name/ MahaRERA Registration Number']",
                     rera_no
                 )
 
-                await search_page.get_by_role("button", name="Search").click()
-                await search_page.wait_for_selector("text=View Details", timeout=30000)
+                await page.get_by_role("button", name="Search").click()
+                await page.wait_for_selector("text=View Details", timeout=30000)
 
-                # ------------------------------------------
-                # OPEN PROJECT (NEW TAB)
-                # ------------------------------------------
+                # ----------------------------------------------
+                # OPEN VIEW DETAILS (NEW TAB)
+                # ----------------------------------------------
                 async with context.expect_page() as new_tab:
-                    await search_page.get_by_role("link", name="View Details").click()
+                    await page.get_by_role("link", name="View Details").click()
 
-                project_page = await new_tab.value
-                await project_page.bring_to_front()
-
-                # ------------------------------------------
-                # YES CONFIRMATION
-                # ------------------------------------------
+                # ----------------------------------------------
+                # YES CONFIRMATION POPUP (IF PRESENT)
+                # ----------------------------------------------
                 try:
-                    await project_page.locator(
-                        ".dialog-inner button",
-                        has_text="Yes"
-                    ).click(timeout=3000)
+                    await page.wait_for_selector(
+                        "text=You are about to proceed",
+                        timeout=3000
+                    )
+                    await page.get_by_role("button", name="Yes").click()
                     print("➡️ Confirmation popup accepted")
                 except:
                     print("ℹ️ No confirmation popup")
 
-                # ------------------------------------------
-                # CAPTCHA (MANUAL)
-                # ------------------------------------------
+                project_page = await new_tab.value
+                await project_page.bring_to_front()
+
+                # ----------------------------------------------
+                # CAPTCHA HANDLING
+                # ----------------------------------------------
                 try:
                     await project_page.wait_for_selector(
                         CAPTCHA_CANVAS,
                         timeout=5000
                     )
-                    print("🧠 CAPTCHA detected — solve manually")
+
+                    print("🧠 CAPTCHA detected — attempting auto solve")
+
+                    solved = await captcha_solver.solve_and_fill(
+                        page=project_page,
+                        captcha_selector=CAPTCHA_CANVAS,
+                        input_selector=CAPTCHA_INPUT,
+                        submit_selector=CAPTCHA_SUBMIT,
+                        reg_no=rera_no
+                    )
+
+                    if not solved:
+                        print("🛑 Auto CAPTCHA failed — manual required")
+                        input("👉 Solve CAPTCHA manually, click SUBMIT, then press ENTER")
+
                 except:
                     print("ℹ️ No CAPTCHA on this record")
 
-                # ------------------------------------------
-                # WAIT FOR PROMOTER BOX (ATTACHED)
-                # ------------------------------------------
-                print("⏳ Waiting for promoter details container...")
+                # ----------------------------------------------
+                # FINAL PROJECT PAGE
+                # ----------------------------------------------
+                # 1. URL change (may be instant)
+                await project_page.wait_for_url("**/public/project/view/**", timeout=30000)
+
+                # 2. Wait for Angular to render real data
                 await project_page.wait_for_selector(
-                    PROMOTER_BOX_SELECTOR,
-                    state="attached",
-                    timeout=30000
+                "div.white-box h5.card-title:has-text('Promoter Details')",
+                timeout=60000
                 )
 
-                # ------------------------------------------
-                # FORCE LAZY RENDER (CRITICAL)
-                # ------------------------------------------
-                promoter_box = project_page.locator(PROMOTER_BOX_SELECTOR)
-                await promoter_box.scroll_into_view_if_needed()
-                await project_page.wait_for_timeout(1500)
+                # 3. OPTIONAL – stabilize
+                await project_page.wait_for_timeout(2000)
 
-                # ------------------------------------------
-                # EXTRACT DATA
-                # ------------------------------------------
+                # ----------------------------------------------
+                # EXTRACT PROMOTER DETAILS
+                # ----------------------------------------------
                 extractor = DataExtracter(project_page)
                 data = await extractor.extract_promoter_details()
-
-                if not data:
-                    raise Exception("Promoter details empty after render")
-
                 data["RERA No."] = rera_no
-                append_to_csv(OUTPUT_CSV, data)
 
+                append_to_csv(OUTPUT_CSV, data)
                 print("✅ Promoter details extracted & saved")
 
-                # ------------------------------------------
-                # SAVE SESSION
-                # ------------------------------------------
-                await context.storage_state(path=SESSION_FILE)
-
                 await project_page.close()
-
-                # ------------------------------------------
-                # HUMAN PACING (SESSION PRESERVATION)
-                # ------------------------------------------
-                await search_page.wait_for_timeout(2000)
-                if excel_row % 10 == 0:
-                    print("⏸ Human pause to preserve session")
-                    await search_page.wait_for_timeout(10000)
 
             except Exception as e:
                 print(f"❌ Error for RERA {rera_no}: {e}")
 
             finally:
-                if not search_page.is_closed():
-                    await search_page.close()
+                await page.close()
 
         await browser.close()
         print("\n🎉 All records processed successfully")
+
 
 # --------------------------------------------------
 if __name__ == "__main__":
