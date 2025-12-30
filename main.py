@@ -16,8 +16,7 @@ OUTPUT_CSV = "data/output/promoter_details.csv"
 SEARCH_URL = "https://maharera.maharashtra.gov.in/projects-search-result"
 RERA_COLUMN = "RERA No."
 
-# 🔁 START FROM THIS EXCEL ROW (1 = header)
-START_ROW = 80
+START_ROW = 87
 
 # CAPTCHA SELECTORS
 CAPTCHA_CANVAS = "#captcahCanvas"
@@ -42,7 +41,7 @@ def append_to_csv(path: str, row: dict):
 # --------------------------------------------------
 async def main():
     # --------------------------------------------------
-    # 1️⃣ LOAD EXCEL & APPLY START ROW LOGIC
+    # 1️⃣ LOAD EXCEL
     # --------------------------------------------------
     df = pd.read_excel(EXCEL_FILE)
 
@@ -103,24 +102,11 @@ async def main():
                 async with context.expect_page() as new_tab:
                     await page.get_by_role("link", name="View Details").click()
 
-                # ----------------------------------------------
-                # YES CONFIRMATION POPUP (IF PRESENT)
-                # ----------------------------------------------
-                try:
-                    await page.wait_for_selector(
-                        "text=You are about to proceed",
-                        timeout=3000
-                    )
-                    await page.get_by_role("button", name="Yes").click()
-                    print("➡️ Confirmation popup accepted")
-                except:
-                    print("ℹ️ No confirmation popup")
-
                 project_page = await new_tab.value
                 await project_page.bring_to_front()
 
                 # ----------------------------------------------
-                # CAPTCHA HANDLING (AUTO RETRY)
+                # CAPTCHA HANDLING (FAST AUTO RETRY)
                 # ----------------------------------------------
                 try:
                     await project_page.wait_for_selector(
@@ -136,7 +122,7 @@ async def main():
                     for attempt in range(1, MAX_CAPTCHA_ATTEMPTS + 1):
                         print(f"🧩 CAPTCHA attempt {attempt}/{MAX_CAPTCHA_ATTEMPTS}")
 
-                        solved = await captcha_solver.solve_and_fill(
+                        await captcha_solver.solve_and_fill(
                             page=project_page,
                             captcha_selector=CAPTCHA_CANVAS,
                             input_selector=CAPTCHA_INPUT,
@@ -144,24 +130,26 @@ async def main():
                             reg_no=rera_no
                         )
 
-                        if solved:
-                            try:
-                                await project_page.wait_for_selector(
-                                    "div.white-box h5.card-title:has-text('Promoter Details')",
-                                    timeout=8000
-                                )
-                                captcha_solved = True
-                                print("✅ CAPTCHA solved successfully")
-                                break
-                            except:
-                                print("❌ CAPTCHA incorrect — retrying")
-
+                        # 🚀 FAIL FAST CHECK
                         try:
-                            await project_page.click("#captchaRefresh")
-                        except:
-                            pass
+                            await project_page.wait_for_selector(
+                                "div.white-box h5.card-title:has-text('Promoter Details')",
+                                timeout=2500
+                            )
+                            captcha_solved = True
+                            print("✅ CAPTCHA solved successfully")
+                            break
 
-                        await project_page.wait_for_timeout(1500)
+                        except:
+                            print("❌ CAPTCHA failed")
+
+                        # ⚡ FAST CAPTCHA REFRESH (JS click)
+                        await project_page.evaluate(
+                            "document.querySelector('#captchaRefresh')?.click()"
+                        )
+
+                        # ⏱️ SHORT DELAY
+                        await project_page.wait_for_timeout(400)
 
                     if not captcha_solved:
                         print("🛑 Auto CAPTCHA failed after retries")
@@ -183,7 +171,7 @@ async def main():
                     timeout=60000
                 )
 
-                await project_page.wait_for_timeout(2000)
+                await project_page.wait_for_timeout(1500)
 
                 # ----------------------------------------------
                 # EXTRACT PROMOTER DETAILS
