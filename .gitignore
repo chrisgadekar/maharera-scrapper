@@ -1,0 +1,20 @@
+# Python virtual environment
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Environment variables
+.env
+.env.*
+
+# Output / temp data
+data/output/
+captchas/*.png
+captchas/*.jpg
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
