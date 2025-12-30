@@ -17,7 +17,7 @@ SEARCH_URL = "https://maharera.maharashtra.gov.in/projects-search-result"
 RERA_COLUMN = "RERA No."
 
 # 🔁 START FROM THIS EXCEL ROW (1 = header)
-START_ROW = 36
+START_ROW = 80
 
 # CAPTCHA SELECTORS
 CAPTCHA_CANVAS = "#captcahCanvas"
@@ -49,17 +49,14 @@ async def main():
     if RERA_COLUMN not in df.columns:
         raise ValueError(f"❌ Missing column '{RERA_COLUMN}' in Excel")
 
-    # Excel row → Pandas index
-    # Row 1 = header
-    # Row 2 = index 0
     start_index = max(START_ROW - 2, 0)
 
     rera_numbers = (
         df.loc[start_index:, RERA_COLUMN]
-          .dropna()
-          .astype(str)
-          .str.strip()
-          .tolist()
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .tolist()
     )
 
     print(
@@ -123,7 +120,7 @@ async def main():
                 await project_page.bring_to_front()
 
                 # ----------------------------------------------
-                # CAPTCHA HANDLING
+                # CAPTCHA HANDLING (AUTO RETRY)
                 # ----------------------------------------------
                 try:
                     await project_page.wait_for_selector(
@@ -133,16 +130,41 @@ async def main():
 
                     print("🧠 CAPTCHA detected — attempting auto solve")
 
-                    solved = await captcha_solver.solve_and_fill(
-                        page=project_page,
-                        captcha_selector=CAPTCHA_CANVAS,
-                        input_selector=CAPTCHA_INPUT,
-                        submit_selector=CAPTCHA_SUBMIT,
-                        reg_no=rera_no
-                    )
+                    MAX_CAPTCHA_ATTEMPTS = 6
+                    captcha_solved = False
 
-                    if not solved:
-                        print("🛑 Auto CAPTCHA failed — manual required")
+                    for attempt in range(1, MAX_CAPTCHA_ATTEMPTS + 1):
+                        print(f"🧩 CAPTCHA attempt {attempt}/{MAX_CAPTCHA_ATTEMPTS}")
+
+                        solved = await captcha_solver.solve_and_fill(
+                            page=project_page,
+                            captcha_selector=CAPTCHA_CANVAS,
+                            input_selector=CAPTCHA_INPUT,
+                            submit_selector=CAPTCHA_SUBMIT,
+                            reg_no=rera_no
+                        )
+
+                        if solved:
+                            try:
+                                await project_page.wait_for_selector(
+                                    "div.white-box h5.card-title:has-text('Promoter Details')",
+                                    timeout=8000
+                                )
+                                captcha_solved = True
+                                print("✅ CAPTCHA solved successfully")
+                                break
+                            except:
+                                print("❌ CAPTCHA incorrect — retrying")
+
+                        try:
+                            await project_page.click("#captchaRefresh")
+                        except:
+                            pass
+
+                        await project_page.wait_for_timeout(1500)
+
+                    if not captcha_solved:
+                        print("🛑 Auto CAPTCHA failed after retries")
                         input("👉 Solve CAPTCHA manually, click SUBMIT, then press ENTER")
 
                 except:
@@ -151,16 +173,16 @@ async def main():
                 # ----------------------------------------------
                 # FINAL PROJECT PAGE
                 # ----------------------------------------------
-                # 1. URL change (may be instant)
-                await project_page.wait_for_url("**/public/project/view/**", timeout=30000)
-
-                # 2. Wait for Angular to render real data
-                await project_page.wait_for_selector(
-                "div.white-box h5.card-title:has-text('Promoter Details')",
-                timeout=60000
+                await project_page.wait_for_url(
+                    "**/public/project/view/**",
+                    timeout=30000
                 )
 
-                # 3. OPTIONAL – stabilize
+                await project_page.wait_for_selector(
+                    "div.white-box h5.card-title:has-text('Promoter Details')",
+                    timeout=60000
+                )
+
                 await project_page.wait_for_timeout(2000)
 
                 # ----------------------------------------------
