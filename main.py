@@ -16,7 +16,7 @@ OUTPUT_CSV = "data/output/promoter_details.csv"
 SEARCH_URL = "https://maharera.maharashtra.gov.in/projects-search-result"
 RERA_COLUMN = "RERA No."
 
-START_ROW = 2
+START_ROW = 1302
 
 # CAPTCHA SELECTORS
 CAPTCHA_CANVAS = "#captcahCanvas"
@@ -31,9 +31,7 @@ INVALID_CAPTCHA_OK_BTN = "button.btn-primary-messagebox.next"
 MAX_CAPTCHA_ATTEMPTS = 6
 
 CSV_COLUMNS = [
-    "RERA No.",              # FIRST
-    "Promoter Name",
-    "Promoter Type",
+    "RERA No.",
     "Unit Number",
     "Block Number",
     "Building Name",
@@ -45,6 +43,8 @@ CSV_COLUMNS = [
     "Taluka",
     "Village",
     "Pin Code",
+    "Promoter Name",
+    "Promoter Type",
     "GSTIN Number",
     "CIN Number",            # LAST
 ]
@@ -56,13 +56,15 @@ def append_to_csv(path: str, row: dict):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     file_exists = os.path.isfile(path)
 
-    # enforce fixed column order
+    # Enforce fixed column order
     ordered_row = {col: row.get(col, "") for col in CSV_COLUMNS}
 
     with open(path, "a", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+
         if not file_exists:
             writer.writeheader()
+
         writer.writerow(ordered_row)
 
 

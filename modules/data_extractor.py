@@ -16,12 +16,12 @@ class DataExtracter:
             return ""
         return " ".join(text.split()).strip()
 
-    async def _read_white_box(self, title: str) -> list:
-        """
-        Returns list of (label, value) tuples
-        """
+    # --------------------------------------------------
+    # ADDRESS READER (row-based)
+    # --------------------------------------------------
+    async def _read_address_box(self) -> list:
         box = await self.page.query_selector(
-            f"div.white-box:has(h5.card-title:has-text('{title}'))"
+            "div.white-box:has(h5.card-title:has-text('Promoter Official Communication Address'))"
         )
         if not box:
             return []
@@ -30,22 +30,54 @@ class DataExtracter:
         pairs = []
 
         for row in rows:
-            labels = await row.query_selector_all("label.form-label")
-            values = await row.query_selector_all("div.text-font")
+            label_el = await row.query_selector("label.form-label")
+            value_el = await row.query_selector("div.text-font")
 
-            for lbl, val in zip(labels, values):
-                label = self._normalize(await lbl.inner_text())
-                value = self._clean(await val.inner_text())
+            if not label_el or not value_el:
+                continue
+
+            label = self._normalize(await label_el.inner_text())
+            value = self._clean(await value_el.inner_text())
+
+            if value:
                 pairs.append((label, value))
 
         return pairs
 
     # --------------------------------------------------
-    # Main extractor (ADDRESS → PROMOTER)
+    # PROMOTER READER (wh-based, Angular-safe)
+    # --------------------------------------------------
+    async def _read_promoter_box(self) -> list:
+        box = await self.page.query_selector(
+            "div.white-box:has(h5.card-title:has-text('Promoter Details'))"
+        )
+        if not box:
+            return []
+
+        fields = await box.query_selector_all("div.wh")
+        pairs = []
+
+        for field in fields:
+            label_el = await field.query_selector("label.form-label")
+            value_el = await field.query_selector("div.text-font")
+
+            if not label_el or not value_el:
+                continue
+
+            label = self._normalize(await label_el.inner_text())
+            value = self._clean(await value_el.inner_text())
+
+            if value:
+                pairs.append((label, value))
+
+        return pairs
+
+    # --------------------------------------------------
+    # MAIN EXTRACTOR
     # --------------------------------------------------
     async def extract_promoter_details(self) -> dict:
         result = {
-            # Address fields first
+            # Address
             "Unit Number": "",
             "Block Number": "",
             "Building Name": "",
@@ -58,59 +90,72 @@ class DataExtracter:
             "Village": "",
             "Pin Code": "",
 
-            # Promoter fields
+            # Promoter
             "Promoter Name": "",
             "Promoter Type": "",
 
-            # Identifiers (END)
+            # IDs
             "GSTIN Number": "",
             "CIN Number": "",
         }
 
         # ==================================================
-        # 1️⃣ PROMOTER OFFICIAL COMMUNICATION ADDRESS (FIRST)
+        # 1️⃣ ADDRESS (FIXED)
         # ==================================================
-        address_pairs = await self._read_white_box(
-            "Promoter Official Communication Address"
-        )
+        address_pairs = await self._read_address_box()
 
         for label, value in address_pairs:
-            if "unitnumber" in label:
+            if label == "unitnumber":
                 result["Unit Number"] = value
-            elif "blocknumber" in label:
+            elif label == "blocknumber":
                 result["Block Number"] = value
-            elif "buildingname" in label or "addressline1" in label:
+            elif label in ["buildingname", "addressline1"]:
                 result["Building Name"] = value
-            elif "streetname" in label or "addressline2" in label:
+            elif label in ["streetname", "addressline2"]:
                 result["Street Name"] = value
-            elif "locality" in label or "area" in label:
+            elif label in ["locality", "area"]:
                 result["Locality"] = value
-            elif "landmark" in label:
+            elif label == "landmark":
                 result["Landmark"] = value
-            elif "state" in label:
+            elif label == "state":
                 result["State/UT"] = value
-            elif "district" in label:
+            elif label == "district":
                 result["District"] = value
-            elif "taluka" in label:
+            elif label == "taluka":
                 result["Taluka"] = value
-            elif "village" in label:
+            elif label == "village":
                 result["Village"] = value
-            elif "pincode" in label:
+            elif label == "pincode":
                 result["Pin Code"] = value
 
         # ==================================================
-        # 2️⃣ PROMOTER DETAILS (SECOND)
+        # 2️⃣ PROMOTER DETAILS (FIXED)
         # ==================================================
-        promoter_pairs = await self._read_white_box("Promoter Details")
+        promoter_pairs = await self._read_promoter_box()
+
+        first_name = ""
+        last_name = ""
 
         for label, value in promoter_pairs:
-            if "nameofcompany" in label or "nameofpromoter" in label or "nameofpartnership" in label:
+            if label == "firstname":
+                first_name = value
+            elif label == "lastname":
+                last_name = value
+            elif label in ["nameofcompany", "nameofpromoter", "nameofpartnership"]:
                 result["Promoter Name"] = value
-            elif "promotertype" in label or "promotercategory" in label:
+            elif "father" in label:
+                continue
+            elif "promotertype" in label:
                 result["Promoter Type"] = value
             elif "gstin" in label:
                 result["GSTIN Number"] = value
             elif "cin" in label:
                 result["CIN Number"] = value
+
+        # ==================================================
+        # 3️⃣ FINAL NAME RESOLUTION
+        # ==================================================
+        if not result["Promoter Name"] and first_name and last_name:
+            result["Promoter Name"] = f"{first_name} {last_name}"
 
         return result
