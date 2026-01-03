@@ -16,7 +16,7 @@ OUTPUT_CSV = "data/output/promoter_details.csv"
 SEARCH_URL = "https://maharera.maharashtra.gov.in/projects-search-result"
 RERA_COLUMN = "RERA No."
 
-START_ROW = 1302
+START_ROW = 2333
 
 # CAPTCHA SELECTORS
 CAPTCHA_CANVAS = "#captcahCanvas"

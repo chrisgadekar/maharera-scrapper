@@ -45,7 +45,7 @@ class DataExtracter:
         return pairs
 
     # --------------------------------------------------
-    # PROMOTER READER (wh-based, Angular-safe)
+    # PROMOTER DETAILS (div.wh based)
     # --------------------------------------------------
     async def _read_promoter_box(self) -> list:
         box = await self.page.query_selector(
@@ -71,6 +71,40 @@ class DataExtracter:
                 pairs.append((label, value))
 
         return pairs
+
+    # --------------------------------------------------
+    # PROMOTER NAME (standalone fallback)
+    # --------------------------------------------------
+    # --------------------------------------------------
+    # PROMOTER NAME (standalone fallback — FIXED)
+    # --------------------------------------------------
+    async def _read_promoter_name_fallback(self) -> str:
+        box = await self.page.query_selector(
+            "div.white-box:has(h5.card-title:has-text('Promoter Details'))"
+        )
+        if not box:
+            return ""
+
+        # Read text line-by-line
+        lines = [
+            line.strip()
+            for line in (await box.inner_text()).splitlines()
+            if line.strip()
+        ]
+
+        for line in lines:
+            # Exact patterns seen on MahaRERA
+            if line.startswith("Name "):
+                return line.replace("Name", "", 1).strip()
+
+            if line == "Name":
+                # Value might be on next line
+                idx = lines.index(line)
+                if idx + 1 < len(lines):
+                    return lines[idx + 1].strip()
+
+        return ""
+
 
     # --------------------------------------------------
     # MAIN EXTRACTOR
@@ -100,20 +134,18 @@ class DataExtracter:
         }
 
         # ==================================================
-        # 1️⃣ ADDRESS (FIXED)
+        # 1️⃣ ADDRESS
         # ==================================================
-        address_pairs = await self._read_address_box()
-
-        for label, value in address_pairs:
+        for label, value in await self._read_address_box():
             if label == "unitnumber":
                 result["Unit Number"] = value
             elif label == "blocknumber":
                 result["Block Number"] = value
-            elif label in ["buildingname", "addressline1"]:
+            elif label in ("buildingname", "addressline1"):
                 result["Building Name"] = value
-            elif label in ["streetname", "addressline2"]:
+            elif label in ("streetname", "addressline2"):
                 result["Street Name"] = value
-            elif label in ["locality", "area"]:
+            elif label in ("locality", "area"):
                 result["Locality"] = value
             elif label == "landmark":
                 result["Landmark"] = value
@@ -129,22 +161,22 @@ class DataExtracter:
                 result["Pin Code"] = value
 
         # ==================================================
-        # 2️⃣ PROMOTER DETAILS (FIXED)
+        # 2️⃣ PROMOTER DETAILS
         # ==================================================
-        promoter_pairs = await self._read_promoter_box()
-
         first_name = ""
         last_name = ""
 
-        for label, value in promoter_pairs:
+        for label, value in await self._read_promoter_box():
             if label == "firstname":
                 first_name = value
             elif label == "lastname":
                 last_name = value
-            elif label in ["nameofcompany", "nameofpromoter", "nameofpartnership"]:
+            elif label in (
+                "nameofcompany",
+                "nameofpromoter",
+                "nameofpartnership",
+            ):
                 result["Promoter Name"] = value
-            elif "father" in label:
-                continue
             elif "promotertype" in label:
                 result["Promoter Type"] = value
             elif "gstin" in label:
@@ -153,7 +185,15 @@ class DataExtracter:
                 result["CIN Number"] = value
 
         # ==================================================
-        # 3️⃣ FINAL NAME RESOLUTION
+        # 3️⃣ FALLBACK NAME (CRITICAL FIX)
+        # ==================================================
+        if not result["Promoter Name"]:
+            fallback_name = await self._read_promoter_name_fallback()
+            if fallback_name:
+                result["Promoter Name"] = fallback_name
+
+        # ==================================================
+        # 4️⃣ FINAL NAME RESOLUTION
         # ==================================================
         if not result["Promoter Name"] and first_name and last_name:
             result["Promoter Name"] = f"{first_name} {last_name}"
